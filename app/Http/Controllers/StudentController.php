@@ -12,24 +12,31 @@ class StudentController extends Controller
     {
         [$sort, $direction] = $this->resolveSortInputs();
         $query = $this->buildFilteredQuery();
-        $students = $query->orderBy($sort, $direction)->paginate(5)->withQueryString();
+        $students = $query
+            ->with('userAccount:id,student_id')
+            ->orderBy($sort, $direction)
+            ->paginate(7)
+            ->withQueryString();
         $courses = Student::select('course')->distinct()->orderBy('course')->pluck('course');
+        $registeredCount = Student::has('userAccount')->count();
+        $unregisteredCount = Student::doesntHave('userAccount')->count();
 
-        return view('students.index', compact('students', 'courses'));
+        return \view('admin.students', compact('students', 'courses', 'registeredCount', 'unregisteredCount'));
     }
 
     public function exportCsv()
     {
         [$sort, $direction] = $this->resolveSortInputs();
         $students = $this->buildFilteredQuery()->orderBy($sort, $direction)->get();
-        $filename = 'students_' . now()->format('Ymd_His') . '.csv';
+        $filename = 'students_' . \now()->format('Ymd_His') . '.csv';
 
-        return response()->streamDownload(function () use ($students) {
+        return \response()->streamDownload(function () use ($students) {
             $handle = fopen('php://output', 'w');
-            fputcsv($handle, ['First Name', 'Last Name', 'Age', 'Course']);
+            fputcsv($handle, ['Student ID', 'First Name', 'Last Name', 'Age', 'Course']);
 
             foreach ($students as $student) {
                 fputcsv($handle, [
+                    $student->student_id,
                     $student->first_name,
                     $student->last_name,
                     $student->age,
@@ -48,15 +55,15 @@ class StudentController extends Controller
 
         $pdf = Pdf::loadView('students.pdf', [
             'students' => $students,
-            'generatedAt' => now()->format('F d, Y h:i A'),
+            'generatedAt' => \now()->format('F d, Y h:i A'),
         ])->setPaper('a4', 'portrait');
 
-        return $pdf->download('students_' . now()->format('Ymd_His') . '.pdf');
+        return $pdf->download('students_' . \now()->format('Ymd_His') . '.pdf');
     }
 
     public function create()
     {
-        return view('students.create');
+        return \view('students.create');
     }
 
     public function store(Request $request)
@@ -68,15 +75,16 @@ class StudentController extends Controller
             'course' => 'required|string|max:255',
         ]);
 
+        $validated['student_id'] = $this->nextStudentId();
         Student::create($validated);
 
-        return redirect('/students')->with('success', 'Student added successfully.');
+        return \redirect('/admin/students')->with('success', 'Student added successfully.');
     }
 
     public function edit($id)
     {
         $student = Student::findOrFail($id);
-        return view('students.edit', compact('student'));
+        return \view('students.edit', compact('student'));
     }
 
     public function update(Request $request, $id)
@@ -91,7 +99,7 @@ class StudentController extends Controller
         $student = Student::findOrFail($id);
         $student->update($validated);
 
-        return redirect('/students')->with('success', 'Student updated successfully.');
+        return \redirect('/admin/students')->with('success', 'Student updated successfully.');
     }
 
     public function destroy($id)
@@ -99,24 +107,33 @@ class StudentController extends Controller
         $student = Student::findOrFail($id);
         $student->delete();
 
-        return redirect('/students')->with('success', 'Student deleted successfully.');
+        return \redirect('/admin/students')->with('success', 'Student deleted successfully.');
     }
 
     private function buildFilteredQuery()
     {
         $query = Student::query();
 
-        if (request()->filled('q')) {
-            $search = request('q');
+        if (\request()->filled('q')) {
+            $search = \request('q');
             $query->where(function ($q) use ($search) {
-                $q->where('first_name', 'like', '%' . $search . '%')
+                $q->where('student_id', 'like', '%' . $search . '%')
+                    ->orWhere('first_name', 'like', '%' . $search . '%')
                     ->orWhere('last_name', 'like', '%' . $search . '%')
                     ->orWhere('course', 'like', '%' . $search . '%');
             });
         }
 
-        if (request()->filled('course')) {
-            $query->where('course', request('course'));
+        if (\request()->filled('course')) {
+            $query->where('course', \request('course'));
+        }
+
+        if (\request()->filled('reg_status')) {
+            if (\request('reg_status') === 'registered') {
+                $query->has('userAccount');
+            } elseif (\request('reg_status') === 'unregistered') {
+                $query->doesntHave('userAccount');
+            }
         }
 
         return $query;
@@ -124,9 +141,9 @@ class StudentController extends Controller
 
     private function resolveSortInputs()
     {
-        $sortableColumns = ['first_name', 'last_name', 'age', 'course'];
-        $sort = request('sort', 'id');
-        $direction = request('direction', 'desc');
+        $sortableColumns = ['student_id', 'first_name', 'last_name', 'age', 'course'];
+        $sort = \request('sort', 'id');
+        $direction = \request('direction', 'desc');
 
         if (!in_array($sort, $sortableColumns, true)) {
             $sort = 'id';
@@ -137,5 +154,18 @@ class StudentController extends Controller
         }
 
         return [$sort, $direction];
+    }
+
+    private function nextStudentId(): string
+    {
+        $max = Student::max('student_id');
+        $start = 20260001;
+
+        if (!$max) {
+            return (string) $start;
+        }
+
+        $next = ((int) $max) + 1;
+        return str_pad((string) $next, 8, '0', STR_PAD_LEFT);
     }
 }
